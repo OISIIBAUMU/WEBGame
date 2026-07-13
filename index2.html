@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2D ブラックジャック (BETシステム搭載版)</title>
+    <style>
+        /* ==========================================================================
+           2. CSS スタイリング
+           ========================================================================== */
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #2c3e50;
+            font-family: 'Helvetica Neue', Arial, sans-serif;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            color: white;
+            overflow: hidden;
+        }
+
+        #game-container {
+            text-align: center;
+            position: relative;
+        }
+
+        canvas {
+            background-color: #1b5e20; 
+            border: 4px solid #8d6e63;
+            border-radius: 10px;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.5);
+            display: block;
+        }
+
+        .ui-layer {
+            position: absolute;
+            bottom: 30px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 15px;
+            pointer-events: none;
+        }
+
+        .btn {
+            padding: 10px 20px;
+            font-size: 16px;
+            font-weight: bold;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            pointer-events: auto;
+            transition: background 0.2s, transform 0.1s;
+            box-shadow: 0 4px 6px rgba(0,0,0,0.3);
+        }
+
+        .btn:active {
+            transform: scale(0.95);
+        }
+
+        /* プレイ画面用ボタンの色 */
+        #btn-action1 { background-color: #e74c3c; color: white; }
+        #btn-action2 { background-color: #3498db; color: white; }
+
+        /* 【追加】BET画面用ボタンの色 */
+        .btn-bet { background-color: #f1c40f; color: #2c3e50; }
+        #btn-deal { background-color: #2ecc71; color: white; }
+        #btn-reset-bet { background-color: #95a5a6; color: white; }
+    </style>
+</head>
+<body>
+
+    <!-- ==========================================================================
+       1. HTML 基本構造 (BET用のUIボタン群を追加)
+       ========================================================================== -->
+    <div id="game-container">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+
+        <!-- メインゲーム中に使用する操作ボタン -->
+        <div id="ui-game" class="ui-layer" style="display: none;">
+            <button id="btn-action1" class="btn">ヒット (カードを引く)</button>
+            <button id="btn-action2" class="btn">スタンド (勝負する)</button>
+        </div>
+
+        <!-- 【追加】BET画面中に使用する操作ボタン -->
+        <div id="ui-bet" class="ui-layer" style="display: none;">
+            <button id="btn-bet10" class="btn btn-bet">$10 賭ける</button>
+            <button id="btn-bet100" class="btn btn-bet">$100 賭ける</button>
+            <button id="btn-reset-bet" class="btn">リセット</button>
+            <button id="btn-deal" class="btn">ディール (勝負開始)</button>
+        </div>
+    </div>
+
+    <!-- ==========================================================================
+       3. JavaScript
+       ========================================================================== -->
+    <script>
+        // --------------------------------------------------------------------------
+        // [セクション 1] 変数・定数の定義 【★BETシーンとマネー変数を追加】
+        // --------------------------------------------------------------------------
+        const canvas = document.getElementById("gameCanvas");
+        const ctx = canvas.getContext("2d");
+        const uiGame = document.getElementById("ui-game");
+        const uiBet = document.getElementById("ui-bet"); // BET用のUIレイヤー
+
+        const SCENE_TITLE = "TITLE";
+        const SCENE_BET   = "BET";   // 【追加】BET額を決めるシーン
+        const SCENE_GAME  = "GAME";
+        const SCENE_RESULT = "RESULT";
+
+        let currentScene = SCENE_TITLE;
+
+        let deck = [];         
+        let playerHand = [];   
+        let dealerHand = [];   
+        let isDealerTurn = false; 
+
+        // --- 追加・変更箇所 ---
+        let playerMoney = 1000;   // プレイヤーの初期所持金
+        let currentBet = 0;       // 現在賭けている金額
+        let nextBet = 0;          // BET画面で一時的に調整する賭け金（仮BET額）
+
+        let gameState = {
+            message: "クリックしてスタート",
+            resultMessage: "" 
+        };
+
+
+        // --------------------------------------------------------------------------
+        // [セクション 2] 初期化処理 & BET・勝敗・ゲームロジック 【★BET関連を追加】
+        // --------------------------------------------------------------------------
+        function init() {
+            canvas.addEventListener("click", handleCanvasClick);
+
+            // --- 【追加】BET画面のボタンイベント ---
+            document.getElementById("btn-bet10").addEventListener("click", () => {
+                // 所持金を超えない範囲で仮BETを増やす
+                if (playerMoney >= nextBet + 10) {
+                    nextBet += 10;
+                }
+            });
+
+            document.getElementById("btn-bet100").addEventListener("click", () => {
+                if (playerMoney >= nextBet + 100) {
+                    nextBet += 100;
+                }
+            });
+
+            document.getElementById("btn-reset-bet").addEventListener("click", () => {
+                nextBet = 0; // 賭け金を0に戻す
+            });
+
+            document.getElementById("btn-deal").addEventListener("click", () => {
+                if (nextBet <= 0) {
+                    alert("最低$1以上ベットしてください！");
+                    return;
+                }
+                // ベット額を確定させ、所持金から引き去る
+                currentBet = nextBet;
+                playerMoney -= currentBet;
+
+                // カードを配ってゲーム画面へ進む
+                startNewGame();
+                changeScene(SCENE_GAME);
+            });
+
+
+            // --- メインゲーム画面のボタンイベント ---
+            document.getElementById("btn-action1").addEventListener("click", () => {
+                if (isDealerTurn) return;
+
+                if (deck.length > 0) {
+                    const drawnCard = deck.pop();
+                    playerHand.push(drawnCard);
+                    
+                    const currentScore = calculateScore(playerHand);
+
+                    // プレイヤーがバーストしたらその場で負け確定（賭け金没収）
+                    if (currentScore > 21) {
+                        gameState.resultMessage = "バースト！ あなたの負けです。";
+                        // チップは没収済みなのでplayerMoneyの操作はなし
+                        changeScene(SCENE_RESULT);
+                    } else {
+                        gameState.message = `「${drawnCard.suit}${drawnCard.rank}」を引きました。`;
+                    }
+                }
+            });
+
+            document.getElementById("btn-action2").addEventListener("click", () => {
+                if (isDealerTurn) return;
+
+                isDealerTurn = true;
+                uiGame.style.display = "none"; 
+                gameState.message = "ディーラーのターンです...";
+
+                setTimeout(runDealerTurn, 1000);
+            });
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // ディーラーの自動ドロー
+        function runDealerTurn() {
+            const dealerScore = calculateScore(dealerHand);
+
+            if (dealerScore < 17) {
+                if (deck.length > 0) {
+                    const drawnCard = deck.pop();
+                    dealerHand.push(drawnCard);
+                    gameState.message = `ディーラーは「${drawnCard.suit}${drawnCard.rank}」を引きました。`;
+                }
+                setTimeout(runDealerTurn, 1000);
+            } else {
+                determineWinner();
+            }
+        }
+
+        // 【大幅更新】最終的な勝敗を判定し、配当（チップの増減）を処理する関数
+        function determineWinner() {
+            const pScore = calculateScore(playerHand);
+            const dScore = calculateScore(dealerHand);
+
+            if (dScore > 21) {
+                // ディーラーがバースト：勝利（賭け金の2倍払い戻し、つまりプラス1倍分増える）
+                gameState.resultMessage = `ディーラーがバースト (${dScore}点)！ あなたの勝ち！`;
+                playerMoney += currentBet * 2;
+            } else if (pScore > dScore) {
+                // プレイヤーの勝ち
+                gameState.resultMessage = `あなたの勝ち！ (${pScore}点 vs ${dScore}点)`;
+                playerMoney += currentBet * 2;
+            } else if (pScore < dScore) {
+                // ディーラーの勝ち（没収。すでに引かれているので何もしない）
+                gameState.resultMessage = `あなたの負け！ (${pScore}点 vs ${dScore}点)`;
+            } else {
+                // 引き分け（プッシュ：賭け金がそのまま戻る）
+                gameState.resultMessage = `引き分け (プッシュ)！ (${pScore}点)`;
+                playerMoney += currentBet;
+            }
+
+            setTimeout(() => {
+                changeScene(SCENE_RESULT);
+            }, 1500);
+        }
+
+        // 手札の合計点数を計算
+        function calculateScore(hand) {
+            let score = 0;
+            let aceCount = 0;
+
+            for (let card of hand) {
+                if (card.rank === "J" || card.rank === "Q" || card.rank === "K") {
+                    score += 10;
+                } else if (card.rank === "A") {
+                    score += 11;
+                    aceCount++;
+                } else {
+                    score += parseInt(card.rank);
+                }
+            }
+
+            while (score > 21 && aceCount > 0) {
+                score -= 10;
+                aceCount--;
+            }
+
+            return score;
+        }
+
+        // 山札を作ってシャッフル
+        function createAndShuffleDeck() {
+            const suits = ["♠", "♥", "♦", "♣"];
+            const ranks = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+            const newDeck = [];
+
+            for (let suit of suits) {
+                for (let rank of ranks) {
+                    newDeck.push({ suit: suit, rank: rank });
+                }
+            }
+
+            for (let i = newDeck.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [newDeck[i], newDeck[j]] = [newDeck[j], newDeck[i]];
+            }
+
+            return newDeck;
+        }
+
+        // ゲーム開始のカード配布
+        function startNewGame() {
+            deck = createAndShuffleDeck(); 
+            playerHand = [];
+            dealerHand = [];
+            isDealerTurn = false; 
+
+            playerHand.push(deck.pop());
+            dealerHand.push(deck.pop());
+            playerHand.push(deck.pop());
+            dealerHand.push(deck.pop());
+        }
+
+
+        // --------------------------------------------------------------------------
+        // [セクション 3] 状態遷移・イベントハンドラ 【★シーン切り替えをBETに対応】
+        // --------------------------------------------------------------------------
+        function changeScene(nextScene) {
+            currentScene = nextScene;
+
+            // 各シーンに応じてHTMLボタンの表示・非表示を厳密にコントロール
+            if (currentScene === SCENE_BET) {
+                uiBet.style.display = "flex";
+                uiGame.style.display = "none";
+            } else if (currentScene === SCENE_GAME) {
+                uiBet.style.display = "none";
+                uiGame.style.display = "flex";
+                gameState.message = "あなたの番です。どうする？";
+            } else {
+                uiBet.style.display = "none";
+                uiGame.style.display = "none";
+            }
+        }
+
+        function handleCanvasClick() {
+            if (currentScene === SCENE_TITLE) {
+                // タイトルクリック後はカード配布ではなく、まずBETシーンへ
+                nextBet = 0; // ベット額調整用変数を初期化
+                changeScene(SCENE_BET);
+            } else if (currentScene === SCENE_RESULT) {
+                // 所持金が完全に尽きていたら$1000で救済リセットする親切設計
+                if (playerMoney <= 0) {
+                    playerMoney = 1000;
+                }
+                changeScene(SCENE_TITLE);
+            }
+        }
+
+
+        // --------------------------------------------------------------------------
+        // [セクション 4] メインゲームループ & 更新処理
+        // --------------------------------------------------------------------------
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        function update() {}
+
+
+        // --------------------------------------------------------------------------
+        // [セクション 5] 描画処理 【★BET画面の描画を追加】
+        // --------------------------------------------------------------------------
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            switch (currentScene) {
+                case SCENE_TITLE:
+                    drawTitleScene();
+                    break;
+                case SCENE_BET:
+                    drawBetScene(); // 【追加】
+                    break;
+                case SCENE_GAME:
+                    drawGameScene();
+                    break;
+                case SCENE_RESULT:
+                    drawResultScene();
+                    break;
+            }
+        }
+
+        function drawTitleScene() {
+            ctx.fillStyle = "#f1c40f";
+            ctx.font = "bold 50px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("BLACK JACK", canvas.width / 2, canvas.height / 2 - 30);
+
+            ctx.fillStyle = "white";
+            ctx.font = "20px Arial";
+            ctx.fillText("画面をクリックして開始", canvas.width / 2, canvas.height / 2 + 50);
+        }
+
+        // 【新機能】BET画面の描画
+        function drawBetScene() {
+            ctx.fillStyle = "white";
+            ctx.textAlign = "center";
+            
+            ctx.font = "bold 32px Arial";
+            ctx.fillText("PLACE YOUR BET", canvas.width / 2, 150);
+
+            // 現在の所持金を表示
+            ctx.font = "24px Arial";
+            ctx.fillStyle = "#2ecc71"; // 緑色
+            ctx.fillText(`あなたの所持金: $${playerMoney}`, canvas.width / 2, 230);
+
+            // いま賭けようとしている額（仮BET）を表示
+            ctx.font = "bold 40px Arial";
+            ctx.fillStyle = "#f1c40f"; // ゴールド
+            ctx.fillText(`BET額: $${nextBet}`, canvas.width / 2, 330);
+
+            ctx.font = "16px Arial";
+            ctx.fillStyle = "#bdc3c7";
+            ctx.fillText("下のボタンで金額を調整し、ディールを押してください", canvas.width / 2, 400);
+        }
+
+        // カード1枚を描画する共通パーツ関数
+        function drawCard(card, x, y, isFaceUp) {
+            const width = 80;
+            const height = 120;
+            const radius = 5;
+
+            ctx.beginPath();
+            ctx.roundRect(x, y, width, height, radius);
+            
+            if (isFaceUp) {
+                ctx.fillStyle = "white";
+                ctx.fill();
+                ctx.strokeStyle = "#ccc";
+                ctx.stroke();
+
+                if (card.suit === "♥" || card.suit === "♦") {
+                    ctx.fillStyle = "#e74c3c";
+                } else {
+                    ctx.fillStyle = "#2c3e50";
+                }
+
+                ctx.font = "20px Arial";
+                ctx.textAlign = "left";
+                ctx.fillText(card.suit, x + 8, y + 25);     
+                ctx.font = "bold 22px Arial";
+                ctx.fillText(card.rank, x + 8, y + 55);     
+            } else {
+                ctx.fillStyle = "#9b59b6"; 
+                ctx.fill();
+                ctx.strokeStyle = "white";
+                ctx.lineWidth = 2;
+                ctx.strokeRect(x + 5, y + 5, width - 10, height - 10); 
+                ctx.lineWidth = 1; 
+            }
+        }
+
+        // メインゲーム画面の描画
+        function drawGameScene() {
+            ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+            ctx.font = "bold 40px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText("CASINO TABLE", canvas.width / 2, canvas.height / 2);
+
+            // 右上に小さく賭け金と所持金を表示しておく
+            ctx.fillStyle = "rgba(255, 255, 255, 0.7)";
+            ctx.font = "16px Arial";
+            ctx.textAlign = "right";
+            ctx.fillText(`持ち金: $${playerMoney}   |   BET中: $${currentBet}`, canvas.width - 40, 40);
+
+            // ディーラー手札
+            let dealerScoreText = "";
+            if (isDealerTurn) {
+                dealerScoreText = calculateScore(dealerHand).toString();
+            } else {
+                dealerScoreText = "見えている点数: " + calculateScore([dealerHand[0]]);
+            }
+
+            ctx.fillStyle = "white";
+            ctx.font = "bold 18px Arial";
+            ctx.textAlign = "left";
+            ctx.fillText(`ディーラーの手札 (${dealerScoreText}):`, 70, 65);
+            
+            for (let i = 0; i < dealerHand.length; i++) {
+                const startX = 70 + (i * 95); 
+                const startY = 85;
+                if (i === 1 && !isDealerTurn) {
+                    drawCard(dealerHand[i], startX, startY, false); 
+                } else {
+                    drawCard(dealerHand[i], startX, startY, true);  
+                }
+            }
+
+            // プレイヤー手札
+            const playerPercentScore = calculateScore(playerHand);
+            ctx.fillStyle = "white";
+            ctx.font = "bold 18px Arial";
+            ctx.textAlign = "left";
+            ctx.fillText(`プレイヤーの手札 (合計点数: ${playerPercentScore}):`, 70, 315);
+
+            for (let i = 0; i < playerHand.length; i++) {
+                const startX = 70 + (i * 95);
+                const startY = 335;
+                drawCard(playerHand[i], startX, startY, true);
+            }
+
+            // 下部の指示メッセージ
+            ctx.fillStyle = "#f1c40f";
+            ctx.font = "20px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText(gameState.message, canvas.width / 2, canvas.height - 100);
+        }
+
+        // リザルト画面の描画
+        function drawResultScene() {
+            ctx.fillStyle = "#e74c3c";
+            ctx.font = "bold 45px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText(gameState.resultMessage, canvas.width / 2, canvas.height / 2 - 50);
+
+            // 現在の最終手持ちマネーを表示
+            ctx.fillStyle = "#2ecc71";
+            ctx.font = "30px Arial";
+            ctx.fillText(`現在の総資産: $${playerMoney}`, canvas.width / 2, canvas.height / 2 + 20);
+
+            ctx.fillStyle = "white";
+            ctx.font = "20px Arial";
+            ctx.fillText("クリックして次のゲームへ", canvas.width / 2, canvas.height / 2 + 90);
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>
